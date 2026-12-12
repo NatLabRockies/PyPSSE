@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List, Union
+from typing import List, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -41,6 +41,7 @@ from pypsse.models import (
     ExportFileOptions,
     SimulationModes,
     SimulationSettings,
+    SimSettings,
 )
 from pypsse.parsers import gic_parser as gp
 from pypsse.parsers import reader as rd
@@ -50,11 +51,21 @@ from pypsse.models import Contingencies
 from pypsse.enumerations import PSSE_VERSIONS
 from pypsse.utils.dynamic_utils import DynamicUtils
 
-from aggregatedderapp import App
-
 USING_NAERM = 0
 
 N_BUS = 200000
+
+
+def _create_der_app(settings: SimSettings) -> Optional[object]:
+    if (
+        settings.generation_model_level.lower() != "transmission"
+        or not settings.transmission_ibrs
+    ):
+        return None
+
+    from aggregatedderapp import App  # noqa: PLC0415
+
+    return App(showProgress=True)
 
 
 class Simulator(DynamicUtils):
@@ -75,7 +86,6 @@ class Simulator(DynamicUtils):
             export_settings (Union[ExportFileOptions, None]): export settings
             psse_path (Union[str, Path], optional): Path to python environment within the PSS/e install directory
         """
-
         self._status = SimulationStatus.STARTING_INSTANCE
         self.settings = settings
 
@@ -109,7 +119,7 @@ class Simulator(DynamicUtils):
 
         self.dyntools = dyntools
         self.psse = psspy
-        self.der = App(showProgress=True)
+        self.der = _create_der_app(self.settings.simulation)
         # logger.debug('Initializing PSS/E. connecting to license server')
 
         self.start_simulation()

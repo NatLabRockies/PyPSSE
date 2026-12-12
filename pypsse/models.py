@@ -60,6 +60,8 @@ class SimSettings(BaseModel):
     generation_model_level: GenerationLevel = GenerationLevel.TRANSMISSION
     generation_std: str = "ieee2800"
     transmission_ids: List[int] = []
+    transmission_ibrs: List[str] = Field(default_factory=list)
+    transmission_ibrs_std: List[str] = Field(default_factory=list)
     transmission_loads_at_fault: List = []
     transmission_loads_clear_fault: List = []
     transmission_loads_markup: bool = False

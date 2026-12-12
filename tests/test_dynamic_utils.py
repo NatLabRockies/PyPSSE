@@ -1,4 +1,5 @@
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
@@ -6,12 +7,40 @@ import pytest
 
 from pypsse.common import SIMULATION_SETTINGS_FILENAME
 from pypsse.enumerations import SimulationModes
+from pypsse.models import SimSettings
 from pypsse.modes.constants import dyn_only_options
-from pypsse.simulator import Simulator
+from pypsse.simulator import Simulator, _create_der_app
 from pypsse.utils.dynamic_utils import DynamicUtils
 from pypsse.utils.utils import load_settings
 
 from utils import build_temp_project, remove_temp_project
+
+
+def test_der_app_is_not_required_without_transmission_ibrs():
+    settings = SimSettings(
+        use_profile_manager=False,
+        simulation_mode=SimulationModes.DYNAMIC,
+    )
+
+    assert _create_der_app(settings) is None
+
+
+def test_der_app_is_created_for_transmission_ibrs(monkeypatch):
+    settings = SimSettings(
+        use_profile_manager=False,
+        simulation_mode=SimulationModes.DYNAMIC,
+        transmission_ibrs=["244_1"],
+        transmission_ibrs_std=["ieee2800"],
+    )
+    der_app = Mock()
+    app_factory = Mock(return_value=der_app)
+    aggregatedderapp = ModuleType("aggregatedderapp")
+    aggregatedderapp.App = app_factory
+    monkeypatch.setitem(sys.modules, "aggregatedderapp", aggregatedderapp)
+
+    assert _create_der_app(settings) is der_app
+    app_factory.assert_called_once_with(showProgress=True)
+
 
 def run_sim_dynamic():
     project_path = build_temp_project()

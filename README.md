@@ -11,11 +11,16 @@ A python wrapper around psspy (python API for PSSE simulator) to perform
 
 ## Running tests
 
-Running tests requires PSSE installed on your machine. To run tests, go to the package root directory.
-Make sure you have the pytests and pytest-xdist installed (can be installed using pip).
-execute the following commands to run tests.
+Tests that instantiate `Simulator` require PSSE. The optional
+`aggregatedderapp` module is only required when transmission IBRs are configured.
+The repository pins its uv environment to Python 3.9 to match the PSSE 35.4
+configuration. From the package root, create the environment and install the
+test dependencies and optional features with uv:
 
-- pytest tests -n 20
+```sh
+uv sync --managed-python --group test --extra server --extra mdao
+uv run --managed-python --group test --extra server --extra mdao pytest tests -n 20
+```
 
 ### Contact Information
 - [Aadil Latif](mailto:aadil.latif@nrel.gov)
