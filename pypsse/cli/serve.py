@@ -1,5 +1,5 @@
 """
-CLI to run the PyDSS server
+CLI to run the PyPSSE MCP server
 """
 import click
 
@@ -22,5 +22,5 @@ from pypsse.api.server import run_server
 )
 @click.command()
 def serve(host_ip="127.0.0.1", port=9090):
-    """Run a PyPSSE RESTful API server."""
+    """Run the PyPSSE MCP server over streamable HTTP."""
     run_server(host_ip, port)

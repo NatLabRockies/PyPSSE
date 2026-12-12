@@ -94,14 +94,10 @@ dev = [
   "black"
 ]
 server = [
-  "uvicorn[standard]",
-  "fastapi",
-  "websockets",
-  "python-multipart"
+  "fastmcp>=2.14,<3; python_version >= '3.10'",
 ]
 mdao = [
-  "openmdao",
-  "pyDOE3"
+  "openmdao[doe]",
 ]
 
 [tool.black]

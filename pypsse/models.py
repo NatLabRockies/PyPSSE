@@ -43,6 +43,7 @@ class SimSettings(BaseModel):
     simulation_time: timedelta = timedelta(seconds=3.0)
     simulation_step_resolution: timedelta = timedelta(seconds=0.025)
     psse_solver_timestep: timedelta = timedelta(seconds=0.00333333333)
+    psse_path: Optional[Path] = None
     start_time: datetime = "01/01/2020 00:00:00"
     use_profile_manager: bool
     project_path: Path = "C:/Users/alatif/Desktop/NAERM/models/pyPSSEModel"

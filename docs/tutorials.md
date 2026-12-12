@@ -49,7 +49,7 @@ $ pypsse --help
 >  create-profiles  Creates profiles for PyPSSE project.
 >  create-project   Create a new PyPSSE project.
 >  run              Runs a valid PyPSSE simulation.
->  serve            Run a PyPSSE RESTful API server.
+>  serve            Run the PyPSSE MCP server over streamable HTTP.
 ```
 
 ![type:video](https://www.youtube.com/embed/UD2oTjcpz24)
@@ -146,25 +146,17 @@ $ pypsse run <project path>
 
 ## Working with a PyPSSE server
 
-PyPSSE implments both a REST API and a Web Socket interface for the PyPSSE server. Usage of both interfaces is similar. The server can be started from the command line using the following command. 
+The PyPSSE server uses MCP over streamable HTTP. Install the `server` extra in
+a Python 3.10 or newer environment, then start the server:
 
 <!-- termynal -->
 
 ```
-# Starting a PyPSSE server
 $ pypsse serve
-
-> 2023-12-23 11:59:01,913 - INFO - Start PyPSSE server
-> 2023-12-23 11:59:01,914 - INFO - Initializing service handler
-> 2023-12-23 11:59:01,924 - INFO - Building web application
-> 2023-12-23 11:59:01,932 - INFO - Building API endpoints
-> INFO:     Started server process [15760]
-> INFO:     Waiting for application startup.
-> INFO:     Application startup complete.
-> INFO:     Uvicorn running on http://127.0.0.1:9090 (Press CTRL+C to quit)
-
-# Open the link in the browser to view API documentation (Also documented in the reference guide)
 ```
 
-![type:video](https://www.youtube.com/embed/nIQapyH11KI)
+Connect an MCP client to `http://127.0.0.1:9090/mcp`. Use
+`create_instance` with a project directory on the server, then use the returned
+instance ID with the simulation tools. The server has no authentication and
+should only be bound to a trusted interface.
 

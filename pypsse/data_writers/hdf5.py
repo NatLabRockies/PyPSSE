@@ -79,7 +79,7 @@ class HDF5Writer:
                 self.store_datasets[obj_type] = {}
                 for col_name in powerflow_output[obj_type].keys():
                     dtype = data[col_name].dtype
-                    if dtype == object:
+                    if dtype == object or isinstance(dtype, pd.StringDtype):
                         dtype = "S30"
 
                     self.store_datasets[obj_type][self.column_name(col_name)] = self.store_groups[
@@ -112,9 +112,11 @@ class HDF5Writer:
                     r = self.store_datasets[obj_type][self.column_name(col_name)].shape[0]
                     if ei >= r:
                         self.store_datasets[obj_type][self.column_name(col_name)].resize((ei,))
-                    self.store_datasets[obj_type][self.column_name(col_name)][si:ei] = self.dfs[
-                        obj_type
-                    ][col_name]
+                    dataset = self.store_datasets[obj_type][self.column_name(col_name)]
+                    values = self.dfs[obj_type][col_name]
+                    if dataset.dtype.kind == "S":
+                        values = values.to_numpy(dtype=dataset.dtype)
+                    dataset[si:ei] = values
                 self.dfs[obj_type] = None
             if self.step >= len(self.Timestamp):
                 self.Timestamp.resize((len(self.Timestamp) + 1,))
@@ -129,21 +131,22 @@ class HDF5Writer:
         return str(column_name).replace(" ", "")
 
     def close_store(self):
+        if not self.store.id.valid:
+            return
         try:
-            k = list(self.dfs.keys())[0]
-            if self.dfs[k] is not None:
-                length = len(self.dfs[k])
-                if length > 0:
-                    for obj_type in self.dfs.keys():
-                        for col_name in self.dfs[k].columns:
-                            self.store_datasets[obj_type][self.column_name(col_name)][
-                                self.column_length - length :
-                            ] = self.dfs[obj_type][col_name]
-
+            for obj_type, data in self.dfs.items():
+                if data is not None and not data.empty:
+                    for col_name in data.columns:
+                        self.store_datasets[obj_type][self.column_name(col_name)][
+                            self.column_length - len(data) :
+                        ] = data[col_name]
             self.store.flush()
+        finally:
             self.store.close()
-        except Exception as e:
-            logger.info(str(e))
 
     def __del__(self):
-        self.close_store()
+        if hasattr(self, "store"):
+            try:
+                self.close_store()
+            except Exception:
+                logger.exception("Failed to close HDF5 result store")

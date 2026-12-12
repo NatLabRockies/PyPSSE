@@ -15,12 +15,43 @@ Tests that instantiate `Simulator` require PSSE. The optional
 `aggregatedderapp` module is only required when transmission IBRs are configured.
 The repository pins its uv environment to Python 3.9 to match the PSSE 35.4
 configuration. From the package root, create the environment and install the
-test dependencies and optional features with uv:
+test dependencies and the OpenMDAO feature with uv:
 
 ```sh
-uv sync --managed-python --group test --extra server --extra mdao
-uv run --managed-python --group test --extra server --extra mdao pytest tests -n 20
+uv sync --managed-python --group test --extra mdao
+uv run --managed-python --group test --extra mdao pytest tests -n 20
 ```
+
+The FastMCP server requires Python 3.10 or newer. To test it with the Python
+3.11 PSS/E installation instead:
+
+```sh
+uv sync --python 3.11 --group test --extra server --extra mdao
+uv run --python 3.11 --group test --extra server --extra mdao pytest tests -n 20
+```
+
+Omit `-n 20` to run the same suite serially.
+
+### MCP server
+
+Install `NREL-pypsse[server]` using Python 3.10 or newer and run `pypsse serve`.
+The server exposes streamable HTTP at `http://127.0.0.1:9090/mcp`; `--host-ip`
+and `--port` select the bind address. It has no authentication, so do not expose
+it to untrusted networks. MCP tools create a simulation from a project directory
+on the server, list instances, check status, run or step a simulation, query
+the latest step, and delete an instance. Each instance runs in its own process.
+The former REST endpoints and WebSocket protocol are no longer available.
+For project upload and artifact download, see [the MCP API guide](docs/code/api.md).
+
+### Selecting a PSS/E Python API
+
+PyPSSE selects the PSS/E Python API directory from
+`pypsse/defaults/psse_paths.toml` using the running Python major and minor
+version. The default configuration maps Python 3.9 to PSSE 35.4 (`PSSPY39`) and
+Python 3.11 to PSSE 35.6 (`PSSPY311`). Update those paths for your installation.
+To select a different installation for a project, set `psse_path` under
+`[simulation]` in its settings TOML. PyPSSE checks that the selected folder
+matches the running Python version and exists before importing PSS/E.
 
 ### Contact Information
 - [Aadil Latif](mailto:aadil.latif@nrel.gov)

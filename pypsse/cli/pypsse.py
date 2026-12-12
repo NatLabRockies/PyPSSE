@@ -1,6 +1,7 @@
 """Main CLI command for PyDSS."""
 
 import click
+from importlib.util import find_spec
 from loguru import logger
 
 from pypsse.cli.create_profiles import create_profiles
@@ -9,14 +10,12 @@ from pypsse.cli.explore import explore
 from pypsse.cli.run import run
 from pypsse.cli.profiles import get_profiles
 
-server_dependencies_installed = True
-
-try:
+server_dependencies_installed = find_spec("fastmcp") is not None
+if server_dependencies_installed:
     from pypsse.cli.serve import serve
-except ImportError:
-    server_dependencies_installed = False
+else:
     logger.warning(
-        "Server dependencies not installed. Use 'pip install NREL-pypsse[server]' to install additonal dependencies"
+        "MCP server requires Python 3.10 or newer and 'pip install NREL-pypsse[server]'"
     )
 
 

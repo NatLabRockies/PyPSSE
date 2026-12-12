@@ -7,9 +7,8 @@ from pypsse.common import SIMULATION_SETTINGS_FILENAME
 from pypsse.mdao_interface import PypsseMdaoModel
 
 
-def test_mdao_example():
-    examples_path = Path(__file__).parent
-    sim_setting_filepath = examples_path / "examples" / "static_example" / SIMULATION_SETTINGS_FILENAME
+def test_mdao_example(example_project):
+    sim_setting_filepath = example_project("static_example") / SIMULATION_SETTINGS_FILENAME
     mdao_io_filepath = Path(__file__).parent / "interfaces" / "openmdao_example" / "mdao_settings.toml"
 
     model_name = "pypsse"

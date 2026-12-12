@@ -1,3 +1,22 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def example_project(tmp_path):
+    def copy_example(name):
+        source = Path(__file__).parent / "examples" / name
+        destination = tmp_path / name
+        shutil.copytree(source, destination, ignore=shutil.ignore_patterns("exports", "logs"))
+        (destination / "exports").mkdir()
+        (destination / "logs").mkdir()
+        return destination
+
+    return copy_example
+
+
 # from uuid import uuid4
 # import tempfile
 # import shutil

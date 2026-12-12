@@ -7,7 +7,6 @@
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import List, Optional, Union
@@ -17,7 +16,6 @@ import pandas as pd
 import toml
 from loguru import logger
 from networkx import Graph
-sys.path.append('C:\\Program Files\\PTI\\PSSE35\\35.4\\PSSPY39\\')#import pssepath
 import pypsse.contingencies as c
 import pypsse.simulation_controller as sc
 from pypsse.common import (
@@ -46,6 +44,7 @@ from pypsse.models import (
 from pypsse.parsers import gic_parser as gp
 from pypsse.parsers import reader as rd
 from pypsse.profile_manager.profile_store import ProfileManager
+from pypsse.psse_config import configure_psse_path
 from pypsse.result_container import Container
 from pypsse.models import Contingencies
 from pypsse.enumerations import PSSE_VERSIONS
@@ -87,9 +86,11 @@ class Simulator(DynamicUtils):
             psse_path (Union[str, Path], optional): Path to python environment within the PSS/e install directory
         """
         self._status = SimulationStatus.STARTING_INSTANCE
+        self._psse_halted = True
         self.settings = settings
 
         logger.debug(f"Instantiating psse version {psse_version}")
+        configure_psse_path(self.settings.simulation.psse_path)
         #pssepath.add_pssepath(35.4) 
         __import__(psse_version, fromlist=[""])  # noqa: F401
 
@@ -99,6 +100,8 @@ class Simulator(DynamicUtils):
         
         ierr = psspy.psseinit(N_BUS)
         assert ierr == 0, f"Error code: {ierr}"
+        self.psse = psspy
+        self._psse_halted = False
         logger.debug(f"PSSE initialized sucessfully suscessfully")
         if export_settings is None:
             export_settings_path = (
@@ -118,7 +121,6 @@ class Simulator(DynamicUtils):
         logger.debug("Starting PSSE instance")
 
         self.dyntools = dyntools
-        self.psse = psspy
         self.der = _create_der_app(self.settings.simulation)
         # logger.debug('Initializing PSS/E. connecting to license server')
 
@@ -353,7 +355,7 @@ class Simulator(DynamicUtils):
                 if t >= total_simulation_time:
                     break
 
-            self.psse.pssehalt_2()
+            self.force_psse_halt()
             if not self.export_settings.export_results_using_channels:
                 self.results.export_results()
             else:
@@ -545,9 +547,12 @@ class Simulator(DynamicUtils):
             contingency.update(t)
 
     def force_psse_halt(self):
-        """forces cleaup of pypss imort"""
+        """Halt PSS/E once for this simulator."""
+        if self._psse_halted:
+            return
         ierr = self.psse.pssehalt_2()
         assert ierr == 0, f"failed to halt PSSE. Error code - {ierr}"
+        self._psse_halted = True
 
     def __del__(self):
         try:

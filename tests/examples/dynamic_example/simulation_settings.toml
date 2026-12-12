@@ -5,7 +5,6 @@ psse_solver_timestep = 0.004166667
 start_time = "2020-01-01 00:00:00.0"
 simulation_mode = "Dynamic" # Dynamic, Snap
 use_profile_manager = false
-psse_path = "C:/Program Files/PTI/PSSE35/35.4/PSSPY39"
 project_path = "."
 case_study = "modified_steady_state_0.sav"
 raw_file = "savnw.raw"
