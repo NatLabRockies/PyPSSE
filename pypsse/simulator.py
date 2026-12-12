@@ -4,7 +4,6 @@
 @time:2/4/2020
 """
 
-import json
 import os
 import subprocess
 import time
@@ -49,6 +48,7 @@ from pypsse.result_container import Container
 from pypsse.models import Contingencies
 from pypsse.enumerations import PSSE_VERSIONS
 from pypsse.utils.dynamic_utils import DynamicUtils
+from pypsse.utils.utils import save_project_settings
 
 USING_NAERM = 0
 
@@ -164,11 +164,9 @@ class Simulator(DynamicUtils):
             export_file (str, optional): export setting filename. Defaults to EXPORTS_SETTINGS_FILENAME.
         """
 
-        settings_json = self.settings.model_dump_json()
-        json.dump(settings_json, open(dest_dir / simulation_file, "w"))
-
-        export_settings_json = self.settings.model_dump_json()
-        json.dump(export_settings_json, open(dest_dir / export_file, "w"))
+        save_project_settings(
+            dest_dir, self.settings, self.export_settings, simulation_file=simulation_file, export_file=export_file
+        )
 
     def start_simulation(self):
         """Starts a loaded simulation
@@ -181,12 +179,15 @@ class Simulator(DynamicUtils):
         self.simStartTime = time.time()
 
         if self.settings.simulation.case_study and self.settings.simulation.case_study.exists():
-            self.psse.case(str(self.settings.simulation.case_study))
+            ierr = self.psse.case(str(self.settings.simulation.case_study))
         elif self.settings.simulation.raw_file and self.settings.simulation.raw_file.exists():
-            self.psse.read(0, str(self.settings.simulation.raw_file))
+            ierr = self.psse.read(0, str(self.settings.simulation.raw_file))
         else:
             msg = "Please pass a RAW or SAV file in the settings dictionary"
             raise Exception(msg)
+        if self.settings.simulation.simulation_mode == SimulationModes.PCM and ierr:
+            msg = f"Cannot load PCM case: PSS/E code {ierr}"
+            raise RuntimeError(msg)
 
         logger.info(
             f"Trying to read a file >>{self.settings.simulation.case_study}"

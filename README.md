@@ -32,6 +32,24 @@ uv run --python 3.11 --group test --extra server --extra mdao pytest tests -n 20
 
 Omit `-n 20` to run the same suite serially.
 
+### PCM runtime settings
+
+`load_project_settings(project, simulation_overrides=..., export_overrides=...)`
+in `pypsse.utils.utils` merges nested settings in memory before validation;
+lists replace the original list. For an allocated RAW case, set the `simulation`
+section's `simulation_mode` to `"PCM"`, `case_study` to `None` and `raw_file`
+to the absolute RAW path. Select `buses=["PU"]` and `machines=["P", "Q"]`
+in the export overrides for voltage and slack injections. Use
+`save_project_settings(new_directory, settings, exports)` to record both
+effective TOMLs without overwriting existing files.
+
+Construct `Simulator(settings, exports)` once. For independent periods use
+`simulator.sim.reload()`, `apply_input(MdaoInput(...))` for each existing
+load or machine, `step()` and `read_period(bus_numbers, slack_bus_id_pairs)`.
+`realar1` is MW. A failed write or unsolved case raises; PCM retries the
+fixed case without introducing extra generators. Call `force_psse_halt()`
+in `finally`. This Python API requires neither OpenMDAO nor a PyPSSE server.
+
 ### MCP server
 
 Install `NREL-pypsse[server]` using Python 3.10 or newer and run `pypsse serve`.
