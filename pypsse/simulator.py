@@ -4,20 +4,17 @@
 @time:2/4/2020
 """
 
-import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
-from typing import List, Union
+from typing import List, Optional, Union
 
 import numpy as np
 import pandas as pd
 import toml
 from loguru import logger
 from networkx import Graph
-sys.path.append('C:\\Program Files\\PTI\\PSSE35\\35.4\\PSSPY39\\')#import pssepath
 import pypsse.contingencies as c
 import pypsse.simulation_controller as sc
 from pypsse.common import (
@@ -41,20 +38,33 @@ from pypsse.models import (
     ExportFileOptions,
     SimulationModes,
     SimulationSettings,
+    SimSettings,
 )
 from pypsse.parsers import gic_parser as gp
 from pypsse.parsers import reader as rd
 from pypsse.profile_manager.profile_store import ProfileManager
+from pypsse.psse_config import configure_psse_path
 from pypsse.result_container import Container
 from pypsse.models import Contingencies
 from pypsse.enumerations import PSSE_VERSIONS
 from pypsse.utils.dynamic_utils import DynamicUtils
-
-from aggregatedderapp import App
+from pypsse.utils.utils import save_project_settings
 
 USING_NAERM = 0
 
 N_BUS = 200000
+
+
+def _create_der_app(settings: SimSettings) -> Optional[object]:
+    if (
+        settings.generation_model_level.lower() != "transmission"
+        or not settings.transmission_ibrs
+    ):
+        return None
+
+    from aggregatedderapp import App  # noqa: PLC0415
+
+    return App(showProgress=True)
 
 
 class Simulator(DynamicUtils):
@@ -75,11 +85,12 @@ class Simulator(DynamicUtils):
             export_settings (Union[ExportFileOptions, None]): export settings
             psse_path (Union[str, Path], optional): Path to python environment within the PSS/e install directory
         """
-
         self._status = SimulationStatus.STARTING_INSTANCE
+        self._psse_halted = True
         self.settings = settings
 
         logger.debug(f"Instantiating psse version {psse_version}")
+        configure_psse_path(self.settings.simulation.psse_path)
         #pssepath.add_pssepath(35.4) 
         __import__(psse_version, fromlist=[""])  # noqa: F401
 
@@ -89,6 +100,8 @@ class Simulator(DynamicUtils):
         
         ierr = psspy.psseinit(N_BUS)
         assert ierr == 0, f"Error code: {ierr}"
+        self.psse = psspy
+        self._psse_halted = False
         logger.debug(f"PSSE initialized sucessfully suscessfully")
         if export_settings is None:
             export_settings_path = (
@@ -108,8 +121,7 @@ class Simulator(DynamicUtils):
         logger.debug("Starting PSSE instance")
 
         self.dyntools = dyntools
-        self.psse = psspy
-        self.der = App(showProgress=True)
+        self.der = _create_der_app(self.settings.simulation)
         # logger.debug('Initializing PSS/E. connecting to license server')
 
         self.start_simulation()
@@ -152,11 +164,9 @@ class Simulator(DynamicUtils):
             export_file (str, optional): export setting filename. Defaults to EXPORTS_SETTINGS_FILENAME.
         """
 
-        settings_json = self.settings.model_dump_json()
-        json.dump(settings_json, open(dest_dir / simulation_file, "w"))
-
-        export_settings_json = self.settings.model_dump_json()
-        json.dump(export_settings_json, open(dest_dir / export_file, "w"))
+        save_project_settings(
+            dest_dir, self.settings, self.export_settings, simulation_file=simulation_file, export_file=export_file
+        )
 
     def start_simulation(self):
         """Starts a loaded simulation
@@ -169,12 +179,15 @@ class Simulator(DynamicUtils):
         self.simStartTime = time.time()
 
         if self.settings.simulation.case_study and self.settings.simulation.case_study.exists():
-            self.psse.case(str(self.settings.simulation.case_study))
+            ierr = self.psse.case(str(self.settings.simulation.case_study))
         elif self.settings.simulation.raw_file and self.settings.simulation.raw_file.exists():
-            self.psse.read(0, str(self.settings.simulation.raw_file))
+            ierr = self.psse.read(0, str(self.settings.simulation.raw_file))
         else:
             msg = "Please pass a RAW or SAV file in the settings dictionary"
             raise Exception(msg)
+        if self.settings.simulation.simulation_mode == SimulationModes.PCM and ierr:
+            msg = f"Cannot load PCM case: PSS/E code {ierr}"
+            raise RuntimeError(msg)
 
         logger.info(
             f"Trying to read a file >>{self.settings.simulation.case_study}"
@@ -343,7 +356,7 @@ class Simulator(DynamicUtils):
                 if t >= total_simulation_time:
                     break
 
-            self.psse.pssehalt_2()
+            self.force_psse_halt()
             if not self.export_settings.export_results_using_channels:
                 self.results.export_results()
             else:
@@ -535,9 +548,12 @@ class Simulator(DynamicUtils):
             contingency.update(t)
 
     def force_psse_halt(self):
-        """forces cleaup of pypss imort"""
+        """Halt PSS/E once for this simulator."""
+        if self._psse_halted:
+            return
         ierr = self.psse.pssehalt_2()
         assert ierr == 0, f"failed to halt PSSE. Error code - {ierr}"
+        self._psse_halted = True
 
     def __del__(self):
         try:

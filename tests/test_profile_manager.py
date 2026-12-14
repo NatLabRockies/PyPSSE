@@ -6,7 +6,6 @@ from pypsse.profile_manager.common import PROFILE_VALIDATION, ProfileTypes
 from pypsse.profile_manager.profile_store import ProfileManager
 
 
-from examples import static_example, dynamic_example
 from pypsse.utils.utils import load_project_settings
 
 from utils import TESTING_BASE_FOLDER
@@ -49,8 +48,8 @@ def test_profile_manager_import():
         units="MW",
     )
 
-def test_profile_manager():
-    example_path = dynamic_example.__path__.__dict__["_path"][0]
+def test_profile_manager(example_project):
+    example_path = example_project("dynamic_example")
     sim_settings, _ = load_project_settings(example_path)
     solver = Solver()
     a = ProfileManager(solver, sim_settings)

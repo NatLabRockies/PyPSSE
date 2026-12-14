@@ -56,7 +56,7 @@ $ pypsse serve
 - Built in HELICS interface (for both steady-state and dynamic simulations) enables quick cosimulation setup without a without writing a single line of code
 - Built in OpenMDAO interface for co-optimization / co-design type use cases 
 - Command line interface allows users to create new projects, run simulations, and view reports
-- Offers RESTful API interface
+- Offers a FastMCP server over streamable HTTP
 - Profile and result management modules allow users to interface with external profiles and mange results
 - Results manger can be configured to work with PSS/E channels and psspy API calls
 

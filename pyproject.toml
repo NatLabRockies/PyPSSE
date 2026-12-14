@@ -42,21 +42,26 @@ dependencies = [
 [project.scripts]
 pypsse = "pypsse.cli.pypsse:cli"
 
+[dependency-groups]
+test = [
+    "coverage[toml]",
+    "httpx",
+    "pytest",
+    "pytest-cov",
+    "pytest-mock",
+    "pytest-xdist",
+]
+lint = [
+    "black>=23.1.0",
+    "mypy>=1.0.0",
+    "ruff>=0.0.243",
+]
+
 [project.urls]
 Homepage = "http://www.github.com/nrel/pypsse"
 
 [tool.hatch.version]
 path = "pypsse/__init__.py"
-
-[tool.hatch.envs.test]
-dependencies = [
-  "coverage[toml]",
-  "pytest-xdist",
-  "pytest-mock",
-  "pytest-cov",
-  "pytest",
-  "httpx",
-]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -89,40 +94,10 @@ dev = [
   "black"
 ]
 server = [
-  "uvicorn[standard]",
-  "fastapi",
-  "websockets",
-  "python-multipart"
+  "fastmcp>=2.14,<3; python_version >= '3.10'",
 ]
 mdao = [
-  "openmdao",
-  "pyDOE3"
-]
-
-[tool.hatch.envs.lint]
-detached = true
-dependencies = [
-  "black>=23.1.0",
-  "mypy>=1.0.0",
-  "ruff>=0.0.243",
-]
-
-
-
-[tool.hatch.envs.lint.scripts]
-typing = "mypy --install-types --non-interactive {args:src/autogradinglean tests}"
-style = [
-  "ruff {args:.}",
-  "black --check --diff {args:.}",
-]
-fmt = [
-  "black {args:.}",
-  "ruff --fix {args:.}",
-  "style",
-]
-all = [
-  "style",
-  "typing",
+  "openmdao[doe]",
 ]
 
 [tool.black]

@@ -1,0 +1,26 @@
+name: PSS/E tests
+
+on:
+  push:
+    branches:
+      - al/uv-optional-der
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: [self-hosted, Windows, X64, psse]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Run PyPSSE tests
+        shell: powershell
+        run: |
+          $uv = Join-Path $env:LOCALAPPDATA 'venvs\pypsse-py311\Scripts\uv.exe'
+          $python = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'
+          if (-not (Test-Path $uv)) { throw "uv not found: $uv" }
+          if (-not (Test-Path $python)) { throw "Python 3.11 not found: $python" }
+          & $uv run --locked --python $python --group test --extra server --extra mdao pytest tests -n 2 --durations=10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

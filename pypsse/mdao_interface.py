@@ -134,7 +134,7 @@ class PSSE:
     def close_case(self):
         """Closes the loaded model in PyPSSE"""
 
-        self.psse_obj.psse.pssehalt_2()
+        self.psse_obj.force_psse_halt()
         del self.psse_obj
         logger.info("PSSE case closed.")
 

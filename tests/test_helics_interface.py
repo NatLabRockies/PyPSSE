@@ -7,13 +7,11 @@ import helics as h
 from pypsse.simulator import Simulator
 from pypsse.utils.utils import load_project_settings
 
-from examples import static_example
-
-def test_helics_interface():
+def test_helics_interface(example_project):
     p = Process(target=start_dummy_federate)
     p.start()
 
-    example_path = static_example.__path__.__dict__["_path"][0]
+    example_path = example_project("static_example")
     sim_settings, exp_settings = load_project_settings(example_path)
     sim_settings.helics.cosimulation_mode = True
     exp_settings.filename_prefix = str(uuid4())

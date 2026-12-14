@@ -19,6 +19,12 @@ class DynamicUtils:
         """Disables generation of coupled buses (co-simulation mode only)"""
         if ((self.settings.helics and self.settings.helics.cosimulation_mode and self.settings.simulation.disable_generation_on_coupled_buses) # cosim mode, load in distribution level
             or (self.settings.simulation.disable_generation_on_coupled_buses and self.settings.simulation.generation_model_level.lower() == "transmission")): 
+            if not self.settings.simulation.subscriptions_file:
+                if ((self.settings.helics and self.settings.helics.cosimulation_mode)
+                    or self.settings.simulation.transmission_ibrs):
+                    raise ValueError("A subscriptions_file is required to disable generation on coupled buses")
+                logger.debug("No coupled buses configured; generation remains enabled")
+                return
             sub_data = pd.read_csv(self.settings.simulation.subscriptions_file)
             sub_data = sub_data[sub_data["element_type"] == "Load"]
             generators = {}

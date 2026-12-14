@@ -1,137 +1,287 @@
-# Builtin libraries
+"""MCP access to isolated PyPSSE simulation instances."""
+
 import logging
-import zipfile
+import multiprocessing
+import threading
 from contextlib import asynccontextmanager
-from http import HTTPStatus
+from enum import Enum
+from multiprocessing.connection import wait
+from pathlib import Path
+from uuid import uuid4
 
-import uvicorn
-from fastapi import FastAPI, UploadFile
-from fastapi.exceptions import HTTPException
-from fastapi.responses import HTMLResponse
+import numpy as np
+from fastmcp import FastMCP
 
-from pypsse.api.common import BASE_PROJECT_PATH
-
-# Internal libraries
-from pypsse.api.web.handler import Handler
-from pypsse.models import ApiPsseReply
+from pypsse.api.transfers import MAX_CHUNK_SIZE, ProjectUploads, read_artifact
+from pypsse.common import SIMULATION_SETTINGS_FILENAME
 
 logger = logging.getLogger(__name__)
 
 
-class Server:
+def _json_value(value):
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    if isinstance(value, np.generic):
+        return _json_value(value.item())
+    if isinstance(value, complex):
+        return [value.real, value.imag]
+    if isinstance(value, Enum):
+        return value.value
+    return value
+
+
+def _simulation_worker(connection, project_path):
+    """Keep each PSS/E instance in its own process."""
+    from pypsse.simulator import Simulator
+    from pypsse.utils.utils import load_project_settings
+
+    simulator = None
+    halted = False
+    try:
+        settings, export_settings = load_project_settings(Path(project_path))
+        simulator = Simulator(settings, export_settings)
+        simulation_time = 0.0
+        latest_results = None
+        connection.send((True, None))
+        while True:
+            command = connection.recv()
+            try:
+                if command == "close":
+                    if not halted:
+                        simulator.force_psse_halt()
+                        halted = True
+                    connection.send((True, None))
+                    break
+                if command == "status":
+                    result = {"status": _json_value(simulator._status)}
+                elif command == "run":
+                    simulator.run()
+                    halted = True
+                    result = {"status": _json_value(simulator._status)}
+                elif command == "step":
+                    if halted:
+                        raise RuntimeError("The simulation has already finished")
+                    latest_results = _json_value(simulator.step(simulation_time))
+                    if simulator.inc_time:
+                        simulation_time += simulator.settings.simulation.simulation_step_resolution.total_seconds()
+                    result = latest_results
+                elif command == "results":
+                    if latest_results is None:
+                        raise RuntimeError("Run a simulation step before querying results")
+                    result = latest_results
+                else:
+                    raise ValueError(f"Unknown simulation command: {command}")
+                connection.send((True, result))
+            except Exception as exc:
+                logger.exception("Simulation command %s failed", command)
+                connection.send((False, f"{type(exc).__name__}: {exc}"))
+    except Exception as exc:
+        logger.exception("Simulation worker failed")
+        connection.send((False, f"{type(exc).__name__}: {exc}"))
+    finally:
+        connection.close()
+
+
+class SimulationManager:
+    """Manage one isolated worker per simulation."""
+
     def __init__(self):
-        """Creates FAST API app to be served"""
-        logger.info("Start server")
-        self.handler = Handler()
-        logger.info("Building web application")
-        self.app = FastAPI(lifespan=self.lifespan)
-        self.app.include_router(self.handler.router, prefix="/simulator")
-        self.app.add_api_route("/", self.get_main_page, methods=["GET"])
-        self.app.add_api_route("/upload", self.post_upload_zipped_project, methods=["POST"])
-        self.app.add_api_route("/projects", self.get_list_projects, methods=["GET"])
-        
-        logger.info("Building API endpoints")
+        self._context = multiprocessing.get_context("spawn")
+        self._instances = {}
+        self._lock = threading.RLock()
 
-    async def get_main_page(self) -> HTMLResponse:
-        """returns an html main page
-
-        Returns:
-            HTMLResponse: html page for base server url
-        """
-
-        html = """
-        <h1>PyPSSE Server</h1>
-
-        <h3>
-        PyPSSE is a Python wrapper around psspy—a Python application programming
-        interface (API) for the Power System Simulator for Engineering (PSS/E)—to perform
-        time series power flow and dynamic simulation for power systems.
-        </h3>
-
-        <h3>
-        The PSS/E Python API psspy follows functional programming methodology. The API
-        exposes thousands of methods and can be difficult for new users to work with.
-        PyPSSE wraps around hundreds of function calls in a few methods. This functionality
-        allows users to set up cosimulations with minimal effort.
-        </h3>
-
-        <h3>For more information see check out the <a href="https://nrel.github.io/PyPSSE/">documentation</a></h3>
-
-        <h3>For swagger documentation see: <a href="http://127.0.0.1:9090/docs/">SwaggerDocs</a></h3>
-
-        <h3>For redoc documentation see: <a href="http://127.0.0.1:9090/redoc/">ReDoc</a></h3>
-
-        """
-        return HTMLResponse(html)
-
-    @asynccontextmanager
-    async def lifespan(self, *_, **__):
-        """lifespan manager for the app. handeles logic for application startup and shutdown."""
-
-        yield
-        logger.info("cleanup_background_tasks")
-        self.handler.shutdown_event.set()
-
-    async def get_list_projects(self) -> list:
-        """methods finds and returns pypsse projects
-
-        Returns:
-            list: returns a list of projects available on the server
-        """
-
-        folders = []
-        for x in BASE_PROJECT_PATH.iterdir():
-            if x.is_dir():
-                folders.append(str(x.name))
-        return {"folders": folders}
-
-    async def post_upload_zipped_project(self, file: UploadFile):
-        """upload a new zipped project to the server
-
-        Args:
-            file (UploadFile): _description_
-
-        Raises:
-            HTTPException: raised if invalid file exception
-            HTTPException: raised if unexpected error happens server side
-
-        Returns:
-            ApiPsseReply: request returned
-        """
-
+    @staticmethod
+    def _receive(process, connection):
+        wait([connection, process.sentinel])
+        if not connection.poll():
+            raise RuntimeError(f"Simulation worker exited with code {process.exitcode}")
         try:
-            data = file.file.read()
-            if not file.filename.endswith(".zip"):
-                raise HTTPException(
-                    status_code=HTTPStatus.NOT_ACCEPTABLE, detail="Invalid file type. Only zip files are accepted."
+            success, result = connection.recv()
+        except EOFError as exc:
+            raise RuntimeError("Simulation worker closed its connection unexpectedly") from exc
+        if not success:
+            raise RuntimeError(result)
+        return result
+
+    def create(self, project_path):
+        path = Path(project_path).expanduser().resolve()
+        if not path.is_dir():
+            raise FileNotFoundError(f"Project directory does not exist: {path}")
+        parent, child = self._context.Pipe()
+        process = self._context.Process(target=_simulation_worker, args=(child, str(path)))
+        try:
+            process.start()
+            child.close()
+            self._receive(process, parent)
+        except Exception:
+            parent.close()
+            child.close()
+            if process.pid is not None:
+                if process.is_alive():
+                    process.terminate()
+                process.join()
+            raise
+        with self._lock:
+            instance_id = str(uuid4())
+            self._instances[instance_id] = (process, parent, threading.RLock(), path)
+        return instance_id
+
+    def call(self, instance_id, command):
+        with self._lock:
+            if instance_id not in self._instances:
+                raise ValueError(f"Unknown simulation instance: {instance_id}")
+            process, connection, instance_lock, _ = self._instances[instance_id]
+        with instance_lock:
+            if not process.is_alive():
+                raise RuntimeError(f"Simulation worker exited with code {process.exitcode}")
+            connection.send(command)
+            return self._receive(process, connection)
+
+    def delete(self, instance_id):
+        with self._lock:
+            if instance_id not in self._instances:
+                raise ValueError(f"Unknown simulation instance: {instance_id}")
+            process, connection, instance_lock, _ = self._instances.pop(instance_id)
+        with instance_lock:
+            try:
+                if process.is_alive():
+                    connection.send("close")
+                    self._receive(process, connection)
+            finally:
+                connection.close()
+                process.join(timeout=5)
+                if process.is_alive():
+                    process.terminate()
+                    process.join()
+
+    def list_instances(self):
+        with self._lock:
+            return list(self._instances)
+
+    def project_path(self, instance_id):
+        with self._lock:
+            if instance_id not in self._instances:
+                raise ValueError(f"Unknown simulation instance: {instance_id}")
+            return self._instances[instance_id][3]
+
+    def close(self):
+        for instance_id in self.list_instances():
+            try:
+                self.delete(instance_id)
+            except Exception:
+                logger.exception("Failed to close simulation instance %s", instance_id)
+
+
+class Server:
+    def __init__(self, manager=None):
+        self.manager = manager if manager is not None else SimulationManager()
+        self.uploads = ProjectUploads()
+
+        @asynccontextmanager
+        async def lifespan(_server):
+            try:
+                yield
+            finally:
+                try:
+                    self.manager.close()
+                finally:
+                    self.uploads.close()
+
+        self.mcp = FastMCP("PyPSSE", lifespan=lifespan)
+        self.mcp.tool()(self.create_instance)
+        self.mcp.tool()(self.list_projects)
+        self.mcp.tool()(self.list_instances)
+        self.mcp.tool()(self.get_status)
+        self.mcp.tool()(self.run_simulation)
+        self.mcp.tool()(self.run_step)
+        self.mcp.tool()(self.query_results)
+        self.mcp.tool()(self.delete_instance)
+        self.mcp.tool()(self.begin_project_upload)
+        self.mcp.tool()(self.upload_project_chunk)
+        self.mcp.tool()(self.finish_project_upload)
+        self.mcp.tool()(self.cancel_project_upload)
+        self.mcp.tool()(self.read_artifact_chunk)
+        self.mcp.tool()(self.list_artifacts)
+
+    def create_instance(self, project_path: str) -> str:
+        """Create an isolated PSS/E instance from a project directory on the server."""
+        return self.manager.create(project_path)
+
+    def list_projects(self, parent_directory: str) -> list[str]:
+        """List project directories in a server-side parent directory."""
+        parent = Path(parent_directory).expanduser().resolve()
+        if not parent.is_dir():
+            raise FileNotFoundError(f"Project parent directory does not exist: {parent}")
+        return sorted(
+            str(path) for path in parent.iterdir()
+            if path.is_dir() and (path / SIMULATION_SETTINGS_FILENAME).is_file()
+        )
+
+    def list_instances(self) -> list[str]:
+        """List active simulation instance IDs."""
+        return self.manager.list_instances()
+
+    def get_status(self, instance_id: str) -> dict:
+        """Get the current status of a simulation instance."""
+        return self.manager.call(instance_id, "status")
+
+    def run_simulation(self, instance_id: str) -> dict:
+        """Run an instance to completion and export its results."""
+        return self.manager.call(instance_id, "run")
+
+    def run_step(self, instance_id: str) -> dict:
+        """Run one time step and return its results."""
+        return self.manager.call(instance_id, "step")
+
+    def query_results(self, instance_id: str) -> dict:
+        """Return the most recent step's results."""
+        return self.manager.call(instance_id, "results")
+
+    def delete_instance(self, instance_id: str) -> str:
+        """Close a simulation instance and its worker."""
+        self.manager.delete(instance_id)
+        return f"Closed simulation instance {instance_id}"
+
+    def begin_project_upload(self, parent_directory: str, project_name: str) -> str:
+        """Begin uploading a ZIP project into a new server-side directory."""
+        return self.uploads.begin(parent_directory, project_name)
+
+    def upload_project_chunk(self, upload_id: str, offset: int, data: str) -> int:
+        """Append a base64-encoded ZIP chunk and return the next byte offset."""
+        return self.uploads.append(upload_id, offset, data)
+
+    def finish_project_upload(self, upload_id: str) -> str:
+        """Validate and extract an uploaded ZIP project; return its directory."""
+        return self.uploads.finish(upload_id)
+
+    def cancel_project_upload(self, upload_id: str) -> str:
+        """Discard an unfinished project upload."""
+        self.uploads.cancel(upload_id)
+        return f"Cancelled project upload {upload_id}"
+
+    def read_artifact_chunk(
+        self, instance_id: str, relative_path: str, offset: int = 0, size: int = MAX_CHUNK_SIZE
+    ) -> dict:
+        """Read a base64-encoded chunk from an instance's exports or logs."""
+        return read_artifact(self.manager.project_path(instance_id), relative_path, offset, size)
+
+    def list_artifacts(self, instance_id: str) -> list[str]:
+        """List files in an instance's exports and logs directories."""
+        project = self.manager.project_path(instance_id).resolve()
+        files = []
+        for folder in ("exports", "logs"):
+            directory = project / folder
+            if directory.is_dir():
+                files.extend(
+                    str(path.relative_to(project))
+                    for path in directory.rglob("*")
+                    if path.is_file() and path.resolve().is_relative_to(project)
                 )
-            zip_filepath = BASE_PROJECT_PATH / file.filename
-            project_path = BASE_PROJECT_PATH / file.filename.replace(".zip", "")
-            project_path.mkdir(parents=True, exist_ok=True)
-
-            with open(zip_filepath, "wb") as f:
-                f.write(data)
-
-            with zipfile.ZipFile(zip_filepath, "r") as zip_ref:
-                zip_ref.extractall(project_path)
-
-            zip_filepath.unlink()
-
-            # TODO: update project name and psse path in settings
-
-        except Exception as e:
-            raise HTTPException(status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail=str(e))
-        return ApiPsseReply(status=HTTPStatus.OK, message=f"project upload to {project_path}")
+        return sorted(files)
 
 
 def run_server(host: str, port: int):
-    """Start the pypsse server
-
-    Args:
-        host (str): server ip adadress (set to switch between internal or external ip)
-        port (int): server port
-    """
-    time_format = "%(asctime)s -  %(levelname)s - %(message)s"
-    logging.basicConfig(level=logging.INFO, format=time_format)
-    instance = Server()
-    uvicorn.run(instance.app, host=host, port=port)
+    """Serve the MCP endpoint over streamable HTTP."""
+    Server().mcp.run(transport="http", host=host, port=port)

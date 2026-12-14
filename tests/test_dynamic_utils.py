@@ -1,4 +1,5 @@
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
@@ -6,58 +7,106 @@ import pytest
 
 from pypsse.common import SIMULATION_SETTINGS_FILENAME
 from pypsse.enumerations import SimulationModes
+from pypsse.models import SimSettings
 from pypsse.modes.constants import dyn_only_options
-from pypsse.simulator import Simulator
+from pypsse.simulator import Simulator, _create_der_app
 from pypsse.utils.dynamic_utils import DynamicUtils
 from pypsse.utils.utils import load_settings
 
 from utils import build_temp_project, remove_temp_project
 
-def run_sim_dynamic():
+
+def test_der_app_is_not_required_without_transmission_ibrs():
+    settings = SimSettings(
+        use_profile_manager=False,
+        simulation_mode=SimulationModes.DYNAMIC,
+    )
+
+    assert _create_der_app(settings) is None
+
+
+def test_der_app_is_created_for_transmission_ibrs(monkeypatch):
+    settings = SimSettings(
+        use_profile_manager=False,
+        simulation_mode=SimulationModes.DYNAMIC,
+        transmission_ibrs=["244_1"],
+        transmission_ibrs_std=["ieee2800"],
+    )
+    der_app = Mock()
+    app_factory = Mock(return_value=der_app)
+    aggregatedderapp = ModuleType("aggregatedderapp")
+    aggregatedderapp.App = app_factory
+    monkeypatch.setitem(sys.modules, "aggregatedderapp", aggregatedderapp)
+
+    assert _create_der_app(settings) is der_app
+    app_factory.assert_called_once_with(showProgress=True)
+
+
+def test_generation_disabling_without_coupled_buses():
+    utils = DynamicUtils()
+    utils.settings = SimpleNamespace(
+        helics=None,
+        simulation=SimpleNamespace(
+            disable_generation_on_coupled_buses=True,
+            generation_model_level="transmission",
+            subscriptions_file=None,
+            transmission_ibrs=[],
+        ),
+    )
+    utils.disable_generation_for_coupled_buses()
+
+
+def test_simulator_shutdown_is_idempotent():
+    simulator = Simulator.__new__(Simulator)
+    simulator.psse = Mock()
+    simulator.psse.pssehalt_2.return_value = 0
+    simulator._psse_halted = False
+
+    simulator.force_psse_halt()
+    simulator.__del__()
+
+    simulator.psse.pssehalt_2.assert_called_once_with()
+
+
+@pytest.fixture
+def dynamic_simulator():
     project_path = build_temp_project()
     file_Path = project_path / SIMULATION_SETTINGS_FILENAME
-
-    if file_Path.exists():
+    simulator = None
+    try:
         settings = load_settings(file_Path, project_path)
         settings.simulation.simulation_mode = SimulationModes.DYNAMIC
         settings.simulation.use_profile_manager = False
         settings.helics.cosimulation_mode = False
-        x = Simulator(settings)
-        yield x
-        x.init()
-        x.run()
-        del x
+        simulator = Simulator(settings)
+        yield simulator
+    finally:
+        if simulator is not None:
+            simulator.force_psse_halt()
+            simulator.results.dataWriter.writer.close_store()
         remove_temp_project(project_path)
-    else:
-        msg = f"'{file_Path}' is not a valid path."
-        raise Exception(msg)
 
-def test_run_sim_dynamic_save_model():
-    simulators = run_sim_dynamic()
-    simulator = next(simulators)
-    files = simulator.sim.save_model()
+
+def test_run_sim_dynamic_save_model(dynamic_simulator):
+    files = dynamic_simulator.sim.save_model()
     for file in files:
         assert file.exists(), f"{file}"
 
-def test_disable_generation():
-    simulators = run_sim_dynamic()
-    simulator = next(simulators)
+def test_disable_generation(dynamic_simulator):
+    assert dynamic_simulator.sim.initialization_complete
     
 
 
-def test_disbale_load_model():
-    simulators = run_sim_dynamic()
-    simulator = next(simulators)
+def test_disbale_load_model(dynamic_simulator):
+    assert dynamic_simulator.sim.initialization_complete
 
 
-def test_channel_setup():
-    simulators = run_sim_dynamic()
-    simulator = next(simulators)
+def test_channel_setup(dynamic_simulator):
+    assert dynamic_simulator.sim.initialization_complete
 
 
-def test_load_break():
-    simulators = run_sim_dynamic()
-    simulator = next(simulators)
+def test_load_break(dynamic_simulator):
+    assert dynamic_simulator.sim.initialization_complete
 
 
 @pytest.mark.parametrize("has_abc", [None, False, True])

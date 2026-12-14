@@ -969,7 +969,7 @@ class AbstractMode:
                 self.psse.conl(0, 1, 2, [0, 0], [p1, p2, q1, q2])  # convert loads.
                 self.psse.conl(0, 1, 3, [0, 0], [p1, p2, q1, q2])  # postprocessing housekeeping.
 
-    def update_object(self, dtype, bus, element_id, values: dict):
+    def update_object(self, dtype, bus, element_id, values: dict, *, checked=False):
         val = sum(list(values.values()))
         if val > -VALUE_UPDATE_BOUND and val < VALUE_UPDATE_BOUND:
             if dtype == WritableModelTypes.LOAD.value or dtype == WritableModelTypes.LOAD_STATUS.value:
@@ -990,10 +990,17 @@ class AbstractMode:
             else:
                 ierr = 1
 
+            if checked and ierr:
+                msg = f"Cannot update {dtype} {bus}/{element_id}: PSS/E code {ierr}"
+                raise RuntimeError(msg)
             if ierr == 0:
                 logger.info(f"Profile Manager: {dtype} '{element_id}' on bus '{bus}' has been updated. {values}")
             else:
                 logger.error(f"Profile Manager: Error updating {dtype} '{element_id}' on bus '{bus}'. Error code is {ierr}")
         
+        elif checked:
+            msg = f"Out-of-range update for {dtype} {bus}/{element_id}: {values}"
+            raise ValueError(msg)
+
     def has_converged(self):
         return self.psse.solved()

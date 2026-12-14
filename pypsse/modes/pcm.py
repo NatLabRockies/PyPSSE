@@ -1,76 +1,90 @@
-# Standard imports
-import datetime
-import os
+"""Independent AC operating points for production cost studies."""
 
-from loguru import logger
+from math import isclose, isfinite
 
-# Internal imports
-from pypsse.modes.abstract_mode import AbstractMode
+from pypsse.models import MdaoInput
+from pypsse.modes.static import Static
 from pypsse.utils.dc2ac.dc_ac_algorithm import DC2ACconverter
 
 
-class ProductionCostModel(AbstractMode):
-    def __init__(self, psse, dyntools, der, settings, export_settings, subsystem_buses, raw_data):
-        super().__init__(psse, dyntools, der, settings, export_settings, subsystem_buses, raw_data)
-        self.time = datetime.datetime.strptime(settings["Simulation"]["Start time"], "%m/%d/%Y %H:%M:%S").astimezone(
-            None
-        )
-        self._StartTime = datetime.datetime.strptime(
-            settings["Simulation"]["Start time"], "%m/%d/%Y %H:%M:%S"
-        ).astimezone(None)
-        self.incTime = settings["Simulation"]["Step resolution (sec)"]
-        self.convergence_helper = DC2ACconverter(psse, self, settings, raw_data)
+class ProductionCostModel(Static):
+    """Steady-state solves with checked asset updates and convergence recovery."""
 
-    def init(self, bussubsystems):
-        super().init(bussubsystems)
-        self.initialization_complete = True
-
-    def step(self):
-        ierr = self.PSSE.fnsl()
-        assert ierr == 0, f"Error code: {ierr}"
-        solved_flag = self.PSSE.solved()
-        # check if powerflow completed successfully
-        if solved_flag == 0:
-            self.time = self.time + datetime.timedelta(seconds=self.incTime)
-            return 0
+    def reload(self) -> None:
+        settings = self.settings.simulation
+        if settings.case_study:
+            ierr = self.psse.case(str(settings.case_study))
+        elif settings.raw_file:
+            ierr = self.psse.read(0, str(settings.raw_file))
         else:
-            self.convergence_helper.run()
-            if not self.convergence_helper.has_converged:
-                logger.error(
-                    f"Error code {solved_flag} returned from PSSE while running powerflow, please follow \
-                                PSSE doumentation to know more about error"
-                )
-                return 1
+            msg = "PCM requires a SAV or RAW case"
+            raise ValueError(msg)
+        if ierr:
+            msg = f"Cannot restore PCM case: PSS/E code {ierr}"
+            raise RuntimeError(msg)
+
+    def apply_input(self, update: MdaoInput) -> None:
+        """Change an existing asset without silently ignoring failed updates."""
+        kind, bus, asset = update.asset_type.value, update.asset_bus, update.asset_id
+        if kind not in ("Machine", "Load"):
+            msg = f"Unsupported PCM input: {kind}"
+            raise ValueError(msg)
+        read = self.psse.macint if kind == "Machine" else self.psse.lodint
+        ierr, status = read(bus, asset, "STATUS")
+        if ierr or status != 1:
+            msg = f"Missing or offline {kind} {bus}/{asset}: PSS/E code {ierr}"
+            raise ValueError(msg)
+        self.update_object(kind, bus, asset, update.attributes, checked=True)
+        if "realar1" in update.attributes:
+            if kind == "Machine":
+                actual = self._checked(self.psse.macdat(bus, asset, "P"), f"P at {bus}/{asset}")
             else:
-                self.time = self.time + datetime.timedelta(seconds=self.incTime)
-                return 0
+                code, power = self.psse.loddt2(bus, asset, "MVA", "NOM")
+                actual = self._checked((code, power.real if power is not None else None), f"load at {bus}/{asset}")
+            if not isclose(actual, update.attributes["realar1"], rel_tol=1e-6, abs_tol=1e-5):
+                msg = f"MW readback mismatch at {kind} {bus}/{asset}: {actual}"
+                raise RuntimeError(msg)
 
-    def reload(self):
-        pass
+    def resolve_step(self) -> None:
+        ierr = self.psse.fnsl()
+        if ierr:
+            msg = f"PCM fnsl failed: PSS/E code {ierr}"
+            raise RuntimeError(msg)
+        if self.psse.solved():
+            helper = DC2ACconverter(self.psse, self, self.settings, self.raw_data)
+            # The full DC-to-AC conversion can change the requested dispatch and add generators.
+            # Retry only its fixed-case solve, never substitute a different operating point.
+            helper.if_solved(1, 5)
+            code = self.psse.solved()
+            if code:
+                msg = f"PCM did not converge: PSS/E code {code}"
+                raise RuntimeError(msg)
 
-    def resolve_step(self):
-        ierr = self.PSSE.fnsl()
-        assert ierr == 0, f"Error code: {ierr}"
-        solved_flag = self.PSSE.solved()
-        if solved_flag > 0:
-            self.convergence_helper.run()
-            if not self.convergence_helper.has_converged:
-                msg = f"Error code {solved_flag} returned from PSSE while running powerflow, please follow \
-                                            PSSE doumentation to know more about error"
-                raise Exception(msg)
+    def step(self, _t: float = 0.0) -> None:
+        self.resolve_step()
+        self.time += self.incTime
 
-    def get_time(self):
-        return self.time
+    def read_period(self, buses: list[int], slack: list[tuple[int, str]]) -> dict:
+        """Read selected quantities with explicit errors instead of missing-value defaults."""
+        result = {}
+        for bus, asset in slack:
+            if self.psse.busint(bus, "TYPE") != (0, 3) or self.psse.macint(bus, asset, "STATUS") != (0, 1):
+                msg = f"Expected an online swing machine at {bus}/{asset}"
+                raise ValueError(msg)
+        if buses and "PU" in (self.export_settings.buses or []):
+            result["voltage"] = [self._checked(self.psse.busdat(bus, "PU"), f"PU at {bus}") for bus in buses]
+        for quantity, key in (("P", "slack_mw"), ("Q", "slack_mvar")):
+            if slack and quantity in (self.export_settings.machines or []):
+                result[key] = sum(
+                    self._checked(self.psse.macdat(bus, asset, quantity), f"{quantity} at {bus}/{asset}")
+                    for bus, asset in slack
+                )
+        return result
 
-    def get_total_seconds(self):
-        return (self.time - self._StartTime).total_seconds()
-
-    def get_step_size_cec(self):
-        return self.settings["Simulation"]["Step resolution (sec)"]
-
-    def export(self):
-        logger.debug("Starting export process. Can take a few minutes for large files")
-        excelpath = os.path.join(self.export_path, self.settings["Excel file"])
-        achnf = self.dyntools.CHNF(self.outx_path)
-        achnf.xlsout(channels="", show=False, xlsfile=excelpath, outfile="", sheet="Sheet1", overwritesheet=True)
-        logger.debug("{} export to {}".format(self.settings["Simulation"]["Excel file"], self.export_path))
+    @staticmethod
+    def _checked(response: tuple, label: str) -> float:
+        code, value = response
+        if code or value is None or not isfinite(value):
+            msg = f"Invalid {label}: PSS/E code {code}, value {value}"
+            raise RuntimeError(msg)
+        return value

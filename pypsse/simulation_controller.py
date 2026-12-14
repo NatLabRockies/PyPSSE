@@ -33,7 +33,7 @@ def sim_controller(
         Union[Dynamic, ProductionCostModel, Snap, Static]: simulator controller instance
     """
 
-    sim_modes = {"Dynamic": Dynamic, "Steady-state": Static, "Snap": Snap, "ProductionCostModel": ProductionCostModel}
+    sim_modes = {"Dynamic": Dynamic, "Steady-state": Static, "Snap": Snap, "PCM": ProductionCostModel}
     sim = sim_modes[settings.simulation.simulation_mode.value](
         psse, dyntools, der, settings, export_settings, subsystem_buses, raw_data
     )
